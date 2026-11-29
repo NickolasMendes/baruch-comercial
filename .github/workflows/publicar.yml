@@ -1,0 +1,79 @@
+# Publica a pasta public/ no Cloudflare Pages (projeto baruch-comercial, https://baruch-comercial.pages.dev).
+# - Push na main: publica em produção.
+# - Também dá pra publicar à mão pelo botão "Run workflow" na aba Actions.
+# Precisa do segredo CLOUDFLARE_API_TOKEN no repositório (token só com "Cloudflare Pages: Editar").
+name: Publicar no Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publicar-producao
+  cancel-in-progress: false
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: 19600768366ccd9339df2662f4539c77
+  PROJETO: baruch-comercial
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir o segredo
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Falta o segredo CLOUDFLARE_API_TOKEN (GitHub > Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Publicar
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy public --project-name=${{ env.PROJETO }} --branch=main --commit-dirty=true
+
+      - name: Conferir no ar
+        run: |
+          base="https://$PROJETO.pages.dev"
+          falhou=0
+          # Não basta o 200: caminho que não existe devolve a página inicial com 200.
+          # A página precisa trazer o próprio conteúdo, e CSS, JS e imagens o tipo certo.
+          confere() { # $1 caminho  $2 texto que precisa aparecer
+            for tentativa in 1 2 3 4 5; do
+              if curl -sL --max-time 15 "$base$1" | grep -qF -- "$2"; then echo "ok    $base$1"; return 0; fi
+              sleep 5
+            done
+            echo "::error::$base$1 não trouxe \"$2\" (página trocada pela inicial ou fora do ar)."
+            falhou=1
+          }
+          confere /             "<title>Baruch Comercial"
+          confere /             'id="pedido"'
+          confere /robots.txt   "Sitemap:"
+          confere /sitemap.xml  "<urlset"
+          for arq in "/estilo.css text/css" "/app.js javascript" "/img/logo.webp image/webp" "/img/obra.webp image/webp" "/img/produtos/pu55.webp image/webp" "/img/previa.jpg image/jpeg"; do
+            set -- $arq
+            tipo=$(curl -sL -o /dev/null -w "%{content_type}" --max-time 15 "$base$1")
+            case "$tipo" in *"$2"*) echo "ok    $base$1 ($tipo)" ;; *) echo "::error::$base$1 veio como \"$tipo\", esperado $2."; falhou=1 ;; esac
+          done
+          # produção precisa aparecer no Google e manter a proteção de segurança
+          cab=$(curl -sI --max-time 15 "$base/")
+          if echo "$cab" | grep -qi "x-robots-tag: noindex"; then
+            echo "::error::$base está com bloqueio do Google (X-Robots-Tag noindex) em produção."
+            falhou=1
+          fi
+          if ! echo "$cab" | grep -qi "content-security-policy"; then
+            echo "::error::$base está sem o cabeçalho Content-Security-Policy (confira o public/_headers)."
+            falhou=1
+          fi
+          exit $falhou

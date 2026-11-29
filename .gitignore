@@ -1,0 +1,4 @@
+print-*.jpg
+*.zip
+.DS_Store
+Thumbs.db
